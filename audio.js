@@ -120,6 +120,133 @@ class Clap {
   }
 }
 
+class SubBass {
+  constructor(ctx, output) {
+    this.ctx = ctx;
+    this.output = output;
+    this.pattern = [
+      { beat: 0, freq: 55 },    // A1
+      { beat: 4, freq: 55 },    // A1
+      { beat: 8, freq: 55 },    // A1
+      { beat: 12, freq: 82.41 }, // E2
+    ];
+  }
+
+  scheduleBeat(time, beat) {
+    const note = this.pattern.find(n => n.beat === beat);
+    if (!note) return;
+
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.value = note.freq;
+    gain.gain.setValueAtTime(0, time);
+    gain.gain.linearRampToValueAtTime(0.5, time + 0.05);
+    gain.gain.setValueAtTime(0.5, time + BEAT_DURATION * 3.5);
+    gain.gain.linearRampToValueAtTime(0, time + BEAT_DURATION * 4);
+    osc.connect(gain);
+    gain.connect(this.output);
+    osc.start(time);
+    osc.stop(time + BEAT_DURATION * 4);
+  }
+}
+
+class ChordPad {
+  constructor(ctx, output) {
+    this.ctx = ctx;
+    this.output = output;
+    this.nodes = null;
+    this.freqs = [220, 261.63, 329.63, 392]; // Am7: A3, C4, E4, G4
+  }
+
+  start() {
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0, this.ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(0.15, this.ctx.currentTime + 1.5);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 1800;
+
+    const lfo = this.ctx.createOscillator();
+    const lfoGain = this.ctx.createGain();
+    lfo.type = 'sine';
+    lfo.frequency.value = 0.15;
+    lfoGain.gain.value = 600;
+    lfo.connect(lfoGain);
+    lfoGain.connect(filter.frequency);
+    lfo.start();
+
+    const oscs = [];
+    for (const freq of this.freqs) {
+      for (const detune of [-6, 6]) {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.value = freq;
+        osc.detune.value = detune;
+        osc.connect(filter);
+        osc.start();
+        oscs.push(osc);
+      }
+    }
+
+    filter.connect(gain);
+    gain.connect(this.output);
+
+    this.nodes = { oscs, gain, filter, lfo, lfoGain };
+  }
+
+  stop() {
+    if (!this.nodes) return;
+    const { oscs, gain, lfo } = this.nodes;
+    const now = this.ctx.currentTime;
+    gain.gain.setValueAtTime(gain.gain.value, now);
+    gain.gain.linearRampToValueAtTime(0, now + 1);
+    setTimeout(() => {
+      oscs.forEach(o => { try { o.stop(); } catch(e) {} });
+      try { lfo.stop(); } catch(e) {}
+    }, 1200);
+    this.nodes = null;
+  }
+
+  scheduleBeat() {}
+}
+
+class DeepStab {
+  constructor(ctx, output) {
+    this.ctx = ctx;
+    this.output = output;
+    this.pattern = [0, 3, 7, 10, 12];
+    this.freqs = [220, 261.63, 329.63]; // Am: A3, C4, E4
+  }
+
+  scheduleBeat(time, beat) {
+    if (!this.pattern.includes(beat)) return;
+
+    const gain = this.ctx.createGain();
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(2000, time);
+    filter.frequency.exponentialRampToValueAtTime(400, time + 0.3);
+    filter.Q.value = 2;
+
+    gain.gain.setValueAtTime(0.25, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.35);
+
+    for (const freq of this.freqs) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'square';
+      osc.frequency.value = freq;
+      osc.connect(filter);
+      osc.start(time);
+      osc.stop(time + 0.35);
+    }
+
+    filter.connect(gain);
+    gain.connect(this.output);
+  }
+}
+
 // --- Engine ---
 
 export class AudioEngine {
@@ -156,12 +283,12 @@ export class AudioEngine {
       new Kick(this.ctx, this.masterGain, this),                // 0
       new HiHat(this.ctx, this.masterGain, this.noiseBuffer),   // 1
       new Clap(this.ctx, this.masterGain, this.noiseBuffer),    // 2
-      null, // 3: Sub Bass (Task 4)
-      null, // 4: Chord Pad (Task 4)
+      new SubBass(this.ctx, this.sidechainGain),                // 3
+      new ChordPad(this.ctx, this.sidechainGain),               // 4
       null, // 5: Atmosphere (Task 5)
       null, // 6: Arpeggio (Task 5)
       null, // 7: Lead (Task 5)
-      null, // 8: Stab (Task 4)
+      new DeepStab(this.ctx, this.masterGain),                  // 8
       null, // 9: Shimmer (Task 5)
     ];
 
