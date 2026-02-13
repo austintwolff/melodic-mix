@@ -247,6 +247,229 @@ class DeepStab {
   }
 }
 
+class Arpeggio {
+  constructor(ctx, output) {
+    this.ctx = ctx;
+    this.output = output;
+    this.notes = [220, 261.63, 329.63, 440]; // A3, C4, E4, A4
+
+    this.delay = ctx.createDelay();
+    this.delay.delayTime.value = BEAT_DURATION * 0.75;
+    this.feedback = ctx.createGain();
+    this.feedback.gain.value = 0.35;
+    this.wetGain = ctx.createGain();
+    this.wetGain.gain.value = 0.3;
+
+    this.delay.connect(this.feedback);
+    this.feedback.connect(this.delay);
+    this.delay.connect(this.wetGain);
+    this.wetGain.connect(this.output);
+  }
+
+  scheduleBeat(time, beat) {
+    const eighth = BEAT_DURATION / 2;
+    const base = (beat * 2) % this.notes.length;
+    this._pluck(time, this.notes[base]);
+    this._pluck(time + eighth, this.notes[(base + 1) % this.notes.length]);
+  }
+
+  _pluck(time, freq) {
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+
+    osc.type = 'sawtooth';
+    osc.frequency.value = freq;
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(4000, time);
+    filter.frequency.exponentialRampToValueAtTime(500, time + 0.15);
+    gain.gain.setValueAtTime(0.2, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.2);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.output);
+    gain.connect(this.delay);
+    osc.start(time);
+    osc.stop(time + 0.2);
+  }
+}
+
+class PluckLead {
+  constructor(ctx, output, reverb) {
+    this.ctx = ctx;
+    this.output = output;
+    this.reverb = reverb;
+
+    this.pattern = [
+      { beat: 0, freq: 329.63, dur: 1.5 },
+      { beat: 2, freq: 293.66, dur: 0.75 },
+      { beat: 3, freq: 261.63, dur: 0.75 },
+      { beat: 4, freq: 220, dur: 2 },
+      { beat: 6, freq: 261.63, dur: 1 },
+      { beat: 8, freq: 329.63, dur: 1 },
+      { beat: 9, freq: 392, dur: 1 },
+      { beat: 10, freq: 440, dur: 1.5 },
+      { beat: 12, freq: 392, dur: 1 },
+      { beat: 13, freq: 329.63, dur: 1 },
+      { beat: 14, freq: 293.66, dur: 2 },
+    ];
+
+    this.delay = ctx.createDelay();
+    this.delay.delayTime.value = BEAT_DURATION * 0.5;
+    this.delayGain = ctx.createGain();
+    this.delayGain.gain.value = 0.2;
+    this.delay.connect(this.delayGain);
+    this.delayGain.connect(this.output);
+  }
+
+  scheduleBeat(time, beat) {
+    for (const note of this.pattern) {
+      if (Math.floor(note.beat) === beat) {
+        const offset = (note.beat - beat) * BEAT_DURATION;
+        this._play(time + offset, note.freq, note.dur * BEAT_DURATION);
+      }
+    }
+  }
+
+  _play(time, freq, duration) {
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+
+    osc.type = 'sawtooth';
+    osc.frequency.value = freq;
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(3000, time);
+    filter.frequency.exponentialRampToValueAtTime(800, time + duration * 0.8);
+    gain.gain.setValueAtTime(0.18, time);
+    gain.gain.setValueAtTime(0.18, time + duration * 0.6);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + duration);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.output);
+    gain.connect(this.delay);
+    gain.connect(this.reverb);
+    osc.start(time);
+    osc.stop(time + duration + 0.1);
+  }
+}
+
+class Atmosphere {
+  constructor(ctx, output, noiseBuffer) {
+    this.ctx = ctx;
+    this.output = output;
+    this.noiseBuffer = noiseBuffer;
+    this.nodes = null;
+  }
+
+  start() {
+    const source = this.ctx.createBufferSource();
+    source.buffer = this.noiseBuffer;
+    source.loop = true;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 1000;
+    filter.Q.value = 0.5;
+
+    const lfo = this.ctx.createOscillator();
+    const lfoGain = this.ctx.createGain();
+    lfo.type = 'sine';
+    lfo.frequency.value = 0.08;
+    lfoGain.gain.value = 800;
+    lfo.connect(lfoGain);
+    lfoGain.connect(filter.frequency);
+    lfo.start();
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0, this.ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(0.12, this.ctx.currentTime + 2);
+
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.output);
+    source.start();
+
+    this.nodes = { source, filter, gain, lfo, lfoGain };
+  }
+
+  stop() {
+    if (!this.nodes) return;
+    const { source, gain, lfo } = this.nodes;
+    const now = this.ctx.currentTime;
+    gain.gain.setValueAtTime(gain.gain.value, now);
+    gain.gain.linearRampToValueAtTime(0, now + 1.5);
+    setTimeout(() => {
+      try { source.stop(); } catch(e) {}
+      try { lfo.stop(); } catch(e) {}
+    }, 1700);
+    this.nodes = null;
+  }
+
+  scheduleBeat() {}
+}
+
+class Shimmer {
+  constructor(ctx, output, reverb) {
+    this.ctx = ctx;
+    this.output = output;
+    this.reverb = reverb;
+    this.nodes = null;
+    this.freqs = [880, 1046.5, 1318.5]; // A5, C6, E6
+  }
+
+  start() {
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0, this.ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(0.06, this.ctx.currentTime + 2);
+
+    const lfo = this.ctx.createOscillator();
+    const lfoGain = this.ctx.createGain();
+    lfo.type = 'sine';
+    lfo.frequency.value = 0.3;
+    lfoGain.gain.value = 0.03;
+    lfo.connect(lfoGain);
+    lfoGain.connect(gain.gain);
+    lfo.start();
+
+    const oscs = [];
+    for (const freq of this.freqs) {
+      for (const detune of [-8, 0, 8]) {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        osc.detune.value = detune;
+        osc.connect(gain);
+        osc.start();
+        oscs.push(osc);
+      }
+    }
+
+    gain.connect(this.reverb);
+    gain.connect(this.output);
+
+    this.nodes = { oscs, gain, lfo, lfoGain };
+  }
+
+  stop() {
+    if (!this.nodes) return;
+    const { oscs, gain, lfo } = this.nodes;
+    const now = this.ctx.currentTime;
+    gain.gain.cancelScheduledValues(now);
+    gain.gain.setValueAtTime(gain.gain.value, now);
+    gain.gain.linearRampToValueAtTime(0, now + 2);
+    setTimeout(() => {
+      oscs.forEach(o => { try { o.stop(); } catch(e) {} });
+      try { lfo.stop(); } catch(e) {}
+    }, 2200);
+    this.nodes = null;
+  }
+
+  scheduleBeat() {}
+}
+
 // --- Engine ---
 
 export class AudioEngine {
@@ -285,11 +508,11 @@ export class AudioEngine {
       new Clap(this.ctx, this.masterGain, this.noiseBuffer),    // 2
       new SubBass(this.ctx, this.sidechainGain),                // 3
       new ChordPad(this.ctx, this.sidechainGain),               // 4
-      null, // 5: Atmosphere (Task 5)
-      null, // 6: Arpeggio (Task 5)
-      null, // 7: Lead (Task 5)
-      new DeepStab(this.ctx, this.masterGain),                  // 8
-      null, // 9: Shimmer (Task 5)
+      new Atmosphere(this.ctx, this.sidechainGain, this.noiseBuffer), // 5
+      new Arpeggio(this.ctx, this.sidechainGain),                     // 6
+      new PluckLead(this.ctx, this.sidechainGain, this.reverb),       // 7
+      new DeepStab(this.ctx, this.masterGain),                        // 8
+      new Shimmer(this.ctx, this.sidechainGain, this.reverb),         // 9
     ];
 
     this.nextBeatTime = this.ctx.currentTime + 0.1;
